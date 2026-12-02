@@ -28,11 +28,11 @@ logger = logging.getLogger(__name__)
 def build_argument_parser() -> argparse.ArgumentParser:
     """Create the command-line interface."""
     parser = argparse.ArgumentParser(
-        description="Parse PDFs into clean, RAG-ready text chunks.",
+        description="Parse PDF, Markdown and HTML documents into clean, RAG-ready text chunks.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--input", type=Path, default=Path("./data"),
-                        help="Folder of PDFs, or a single PDF.")
+                        help="Folder of documents (PDF, Markdown, HTML), or a single file.")
     parser.add_argument("--output", type=Path, default=Path("./results.json"),
                         help=f"Chunk dataset; format from extension ({', '.join(SUPPORTED_FORMATS)}).")
 

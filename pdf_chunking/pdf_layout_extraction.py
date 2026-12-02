@@ -53,6 +53,7 @@ TEXT_BLOCK_TYPES = (
     "caption",
     "footnote",
     "table",
+    "code",  # Markdown and HTML only
 )
 
 

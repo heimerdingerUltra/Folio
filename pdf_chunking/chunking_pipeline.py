@@ -11,6 +11,7 @@ import logging
 import platform
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -24,7 +25,7 @@ from pdf_chunking import __version__
 from pdf_chunking.chunk_dataset_export import write_chunk_dataset, write_json_file
 from pdf_chunking.chunk_quality_metrics import compute_chunk_quality_report, summarize_token_lengths
 from pdf_chunking.chunk_record_schema import ChunkRecord, validate_chunk_dataset
-from pdf_chunking.chunking_strategies import ChunkingConfig, chunk_parsed_document
+from pdf_chunking.chunking_strategies import ChunkingConfig, chunk_parsed_document, slugify_document_name
 from pdf_chunking.document_structure import export_structured_document
 from pdf_chunking.opendataloader_extraction import extract_pdf_documents_with_opendataloader
 from pdf_chunking.pdf_layout_extraction import (
@@ -35,6 +36,7 @@ from pdf_chunking.pdf_layout_extraction import (
     extract_pdf_document,
 )
 from pdf_chunking.performance_dashboard import write_performance_dashboard
+from pdf_chunking.text_document_extraction import DOCUMENT_FORMATS, extract_document
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +51,7 @@ class ChunkingPipelineConfig:
     """Everything needed to reproduce a run.
 
     Attributes:
-        input_path: Folder of PDFs, or a single PDF.
+        input_path: Folder of documents (PDF, Markdown, HTML), or a single file.
         output_path: Chunk dataset (``.json``, ``.jsonl`` or ``.csv``).
         pdf_parser: ``pymupdf`` (this repository's layout logic) or
             ``opendataloader`` (OpenDataLoader PDF, needs Java).
@@ -96,15 +98,16 @@ class ChunkingPipelineConfig:
         return self._sibling(".fixed_window_baseline" + self.output_path.suffix)
 
 
-def find_pdf_files(input_path: Path) -> list[Path]:
-    """List the PDFs under ``input_path`` (a folder or one file), sorted.
+def find_input_documents(input_path: Path) -> list[Path]:
+    """List the documents under ``input_path`` (a folder or one file), sorted.
 
     Args:
-        input_path: A folder, searched without recursion for files with a ``.pdf`` extension
-            (case-insensitive), or a single file, returned as is whatever its extension.
+        input_path: A folder, searched without recursion for files whose extension is one of
+            :data:`~pdf_chunking.text_document_extraction.DOCUMENT_FORMATS` (PDF, Markdown,
+            HTML; case-insensitive), or a single file, returned as is whatever its extension.
 
     Returns:
-        The PDF paths, sorted by file name without regard to case.
+        The document paths, sorted by file name without regard to case.
 
     Raises:
         FileNotFoundError: If ``input_path`` does not exist.
@@ -114,9 +117,13 @@ def find_pdf_files(input_path: Path) -> list[Path]:
     if not input_path.is_dir():
         raise FileNotFoundError(f"Input path does not exist: {input_path}")
     return sorted(
-        (path for path in input_path.iterdir() if path.is_file() and path.suffix.lower() == ".pdf"),
+        (path for path in input_path.iterdir() if path.is_file() and path.suffix.lower() in DOCUMENT_FORMATS),
         key=lambda path: path.name.lower(),
     )
+
+
+#: Former name, from when the pipeline read PDFs only.
+find_pdf_files = find_input_documents
 
 
 def _installed_version(package: str) -> str:
@@ -137,10 +144,10 @@ def _drain_mupdf_warnings() -> list[str]:
 
 
 def _extract_and_time(path: Path, config: PdfExtractionConfig) -> tuple[ParsedDocument | PdfExtractionError, float]:
-    """Parse one PDF in a worker process; errors are returned, not raised."""
+    """Parse one document in a worker process; errors are returned, not raised."""
     started = time.perf_counter()
     try:
-        result: ParsedDocument | PdfExtractionError = extract_pdf_document(path, config)
+        result: ParsedDocument | PdfExtractionError = extract_document(path, config)
     except PdfExtractionError as error:
         result = error
     except Exception as error:  # noqa: BLE001 - must cross the process boundary as a plain error
@@ -173,23 +180,41 @@ class ChunkingPipeline:
 
     def discover_pdfs(self) -> ChunkingPipeline:
         """Find the PDFs to process."""
-        self.pdf_paths = find_pdf_files(self.config.input_path)
-        logger.info("Found %d PDF file(s) in %s", len(self.pdf_paths), self.config.input_path)
+        self.pdf_paths = find_input_documents(self.config.input_path)
+        by_format = Counter(DOCUMENT_FORMATS.get(path.suffix.lower(), "other") for path in self.pdf_paths)
+        logger.info(
+            "Found %d document(s) in %s (%s)",
+            len(self.pdf_paths),
+            self.config.input_path,
+            ", ".join(f"{count} {name}" for name, count in sorted(by_format.items())) or "none",
+        )
         return self
 
     def extract_documents(self) -> ChunkingPipeline:
-        """Parse every PDF; a bad file is recorded and skipped, never fatal."""
+        """Parse every document; a bad file is recorded and skipped, never fatal.
+
+        Chunk ids are built from the file name without its extension, so two
+        files that differ only by extension (``report.pdf``, ``report.md``)
+        would produce the same ids: the second one is reported and skipped.
+        """
         # MuPDF would otherwise print repair messages straight to stderr.
         pymupdf.TOOLS.mupdf_display_errors(False)
         pymupdf.TOOLS.mupdf_display_warnings(False)
         precomputed = self._extract_batch_with_opendataloader() or self._extract_in_parallel()
+        first_with_slug: dict[str, str] = {}
         for path in self.pdf_paths:
             entry: dict[str, Any] = {"source_document": path.name, "status": "ok", "error": None}
+            entry["format"] = DOCUMENT_FORMATS.get(path.suffix.lower(), "unsupported")
             started = time.perf_counter()
             seconds_elsewhere = 0.0
             try:
-                if precomputed is None:
-                    document = extract_pdf_document(path, self.config.extraction)
+                same_ids_as = first_with_slug.setdefault(slugify_document_name(path.name), path.name)
+                if same_ids_as != path.name:
+                    raise PdfExtractionError(
+                        f"{path.name} would get the same chunk ids as {same_ids_as}; rename one of them."
+                    )
+                if precomputed is None or path.name not in precomputed:
+                    document = extract_document(path, self.config.extraction)
                 else:
                     result, seconds_elsewhere = precomputed[path.name]
                     if isinstance(result, PdfExtractionError):
@@ -219,7 +244,7 @@ class ChunkingPipeline:
         return self
 
     def _extract_in_parallel(self) -> dict[str, tuple[ParsedDocument | PdfExtractionError, float]] | None:
-        """Parse the PDFs in worker processes; ``None`` when one process is enough.
+        """Parse the documents in worker processes; ``None`` when one process is enough.
 
         The largest files are submitted first so that they do not end up
         queued behind each other. Results are keyed by file name: the order
@@ -236,18 +261,23 @@ class ChunkingPipeline:
     def _extract_batch_with_opendataloader(
         self,
     ) -> dict[str, tuple[ParsedDocument | PdfExtractionError, float]] | None:
-        """Parse all PDFs in one JVM run; ``None`` when the PyMuPDF parser is selected."""
-        if self.config.pdf_parser != "opendataloader" or not self.pdf_paths:
+        """Parse all PDFs in one JVM run; ``None`` when the PyMuPDF parser is selected.
+
+        Markdown and HTML files are not sent to OpenDataLoader; they are
+        parsed by their own readers whatever the PDF parser.
+        """
+        pdf_paths = [path for path in self.pdf_paths if path.suffix.lower() == ".pdf"]
+        if self.config.pdf_parser != "opendataloader" or not pdf_paths:
             return None
         started = time.perf_counter()
         try:
             # 'cluster' recovered 9 tables with text against 3 for the default method
             # (benchmarks/opendataloader_comparison.json).
-            results = extract_pdf_documents_with_opendataloader(self.pdf_paths, table_method="cluster")
+            results = extract_pdf_documents_with_opendataloader(pdf_paths, table_method="cluster")
         except PdfExtractionError as error:  # backend unavailable: every file fails the same way
-            results = {path.name: error for path in self.pdf_paths}
+            results = {path.name: error for path in pdf_paths}
         # The JVM start is shared by the batch; spread it so per-file timings add up.
-        seconds_per_pdf = (time.perf_counter() - started) / len(self.pdf_paths)
+        seconds_per_pdf = (time.perf_counter() - started) / len(pdf_paths)
         return {name: (result, seconds_per_pdf) for name, result in results.items()}
 
     def chunk_documents(self) -> ChunkingPipeline:

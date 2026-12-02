@@ -90,7 +90,7 @@ def render_document_markdown(document: ParsedDocument) -> str:
             continue
         if kind == "heading":
             parts.append(f"{'#' * min(max(block.heading_level, 1) + 1, 6)} {text}")
-        elif kind in ("table", "equation"):
+        elif kind in ("table", "equation", "code"):
             parts.append(f"```\n{text}\n```")
         elif kind == "footnote":
             parts.append(f"> {text}")

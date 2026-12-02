@@ -1,7 +1,8 @@
 # Folio
 
 Parses academic PDFs (two columns, tables, equations, footnotes), rebuilds their structure and
-splits them into chunks for retrieval. A second package fine-tunes a small language model with
+splits them into chunks for retrieval; Markdown and HTML files go through the same chunker. A
+second package fine-tunes a small language model with
 LoRA to extract JSON metadata from those chunks.
 
 Reference run on five arXiv papers: 102 pages, 356 chunks, 97.6K tokens, no failed document.
@@ -247,6 +248,42 @@ five papers, 19 of the 22 figure captions get an image; the other three are not 
 **Parallel parsing.** `--workers N` parses PDFs in N processes, largest files first. The dataset
 is identical to the sequential one (compared byte for byte). On 40 papers with the heuristic
 table mode: 28.4 s with one process, 15.5 s with four.
+
+### Markdown and HTML input
+
+The input folder may mix PDF, Markdown (`.md`, `.markdown`) and HTML (`.html`, `.htm`) files; the
+format is taken from the extension and other files are ignored.
+
+```bash
+python process_pdfs.py --input ./documents --output ./results.json
+```
+
+[`text_document_extraction.py`](pdf_chunking/text_document_extraction.py) turns the two text
+formats into the same typed blocks as the PDF parser, so chunking, validation, quality metrics
+and exports are shared. It uses the standard library only.
+
+| | Markdown | HTML |
+|---|---|---|
+| Title | `title:` of the front matter, else the first `#` heading | `<title>`, else the first `h1` |
+| Headings | `#` to `######`, and underlined headings | `h1` to `h6` |
+| Lists | one paragraph, one item per line | same |
+| Tables | pipe tables: one row per line, cells separated by ` \| ` | `table`: same layout |
+| Code and math | fenced blocks and `$$` blocks, lines kept as they are | `pre` |
+| Captions | alternative text of a stand-alone image | `figcaption`, table `caption`, image `alt` |
+| Ignored | comments, inline markup (the words are kept) | `script`, `style`, `nav`, `footer`, `aside`, `form` |
+
+Differences with PDF input, by construction:
+
+* These formats have no pages: `page_number` is 1 for every chunk.
+* Chunk ids are built from the file name without its extension. Two files that differ only by
+  extension (`report.pdf`, `report.md`) would share their ids: the second one is refused and
+  reported in the run report, and the run ends as partial.
+* The Markdown reader covers common syntax, not all of CommonMark: nested lists are flattened,
+  indented code blocks and HTML blocks inside Markdown are read as text.
+* The folder is not searched recursively.
+
+Checked on this README (37 chunks, its 19 tables kept as tables) and on the HTML dashboard of a
+run (13 chunks). There is no benchmark for these two formats.
 
 ### Comparison with OpenDataLoader PDF
 
@@ -567,6 +604,7 @@ pdf_chunking/
   arxiv_papers.py                 downloads the five papers, or 40 more with their arXiv record
   pdf_layout_extraction.py        PyMuPDF spans to typed blocks in reading order
   page_ocr.py                     OCR of pages without a text layer
+  text_document_extraction.py     Markdown and HTML files to the same typed blocks
   figure_extraction.py            figures linked to their caption, exported as images
   document_structure.py           section tree and Markdown export
   opendataloader_extraction.py    OpenDataLoader PDF output to the same typed blocks
@@ -582,5 +620,5 @@ pdf_chunking/
 metadata_extraction/              LoRA experiment: data, training, evaluation, tracking
 scripts/                          benchmarks and parameter sweep
 benchmarks/                       benchmark results
-tests/                            193 tests, on synthetic PDFs
+tests/                            211 tests, on synthetic documents
 ```

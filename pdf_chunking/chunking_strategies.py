@@ -197,7 +197,7 @@ def build_logical_units(blocks: list[TextBlock]) -> list[LogicalUnit]:
             and block.page_number - flow.page_end <= 1
         )
 
-        if kind == "equation":
+        if kind in ("equation", "code"):  # both are lines that must not be reflowed
             if same_flow and flow is not None:
                 flow.text += "\n" + block.text
                 flow.page_end = block.page_number
