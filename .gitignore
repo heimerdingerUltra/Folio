@@ -30,3 +30,7 @@ Thumbs.db
 
 # Extra training papers: download-arxiv-papers --training-corpus
 data/training_corpus/
+
+# Written by the notebook (appendix B)
+mixed_documents/
+mixed_documents_chunks*
