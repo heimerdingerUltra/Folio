@@ -1,5 +1,7 @@
 # Folio
 
+![CI](https://github.com/heimerdingerUltra/Folio/actions/workflows/ci.yml/badge.svg)
+
 Parses academic PDFs (two columns, tables, equations, footnotes), rebuilds their structure and
 splits them into chunks for retrieval; Markdown and HTML files go through the same chunker. A
 second package fine-tunes a small language model with
