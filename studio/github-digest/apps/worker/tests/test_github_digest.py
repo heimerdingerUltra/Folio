@@ -152,23 +152,52 @@ async def test_summarize_prs_empty_section_skips_model() -> None:
     assert await gd.summarize_prs("merged", []) == []
 
 
+CHANNELS_MARKDOWN = """## My Channels (showing 2 of 2 total)
+
+### DM with Someone Else
+- **ID:** D0OTHER
+- **Type:** Direct Message
+- **User ID:** UOTHER
+- **Archived:** No
+
+### DM with Me
+- **ID:** DSELF
+- **Type:** Direct Message
+- **User ID:** U0TEST
+- **Archived:** No
+"""
+
+
 @pytest.mark.asyncio
 async def test_post_digest_to_slack_self_resolves_user_and_sends() -> None:
     client = FakeConnectorClient(
         {
             "slack_read_user_profile": "User ID: U0TEST\nUsername: me",
+            "slack_list_user_channels": CHANNELS_MARKDOWN,
             "slack_send_message": "sent",
         }
     )
     result = await gd._post_digest_to_slack_self("hello", client)
     assert result == "sent"
-    send_tool, send_arguments = client.calls[1]
+    send_tool, send_arguments = client.calls[2]
     assert send_tool == "slack_send_message"
-    assert send_arguments == {"channel_id": "U0TEST", "message": "hello"}
+    assert send_arguments == {"channel_id": "DSELF", "message": "hello"}
 
 
 @pytest.mark.asyncio
 async def test_post_digest_to_slack_self_fails_without_user_id() -> None:
     client = FakeConnectorClient({"slack_read_user_profile": "no id here"})
     with pytest.raises(RuntimeError, match="Slack user ID"):
+        await gd._post_digest_to_slack_self("hello", client)
+
+
+@pytest.mark.asyncio
+async def test_post_digest_to_slack_self_fails_without_self_dm() -> None:
+    client = FakeConnectorClient(
+        {
+            "slack_read_user_profile": "User ID: U0TEST",
+            "slack_list_user_channels": CHANNELS_MARKDOWN.replace("U0TEST", "UOTHER"),
+        }
+    )
+    with pytest.raises(RuntimeError, match="self-DM"):
         await gd._post_digest_to_slack_self("hello", client)

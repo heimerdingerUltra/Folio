@@ -216,12 +216,26 @@ async def _post_digest_to_slack_self(message: str, client: ConnectorClient) -> s
         tool_name="slack_read_user_profile",
         arguments={"response_format": "detailed"},
     )
-    match = re.search(r"User ID:\s*(\S+)", profile["content"][0]["text"])
-    if not match:
+    user_match = re.search(r"User ID:\s*(\S+)", profile["content"][0]["text"])
+    if not user_match:
         raise RuntimeError("Could not resolve the current Slack user ID")
+    user_id = user_match.group(1)
+    channels = await client.call_tool(
+        tool_name="slack_list_user_channels",
+        arguments={"types": "im", "limit": 200},
+    )
+    channel_id = None
+    for block in channels["content"][0]["text"].split("### "):
+        id_match = re.search(r"\*\*ID:\*\*\s*(\S+)", block)
+        entry_user_match = re.search(r"\*\*User ID:\*\*\s*(\S+)", block)
+        if id_match and entry_user_match and entry_user_match.group(1) == user_id:
+            channel_id = id_match.group(1)
+            break
+    if not channel_id:
+        raise RuntimeError(f"No self-DM channel found for Slack user {user_id}")
     result = await client.call_tool(
         tool_name="slack_send_message",
-        arguments={"channel_id": match.group(1), "message": message},
+        arguments={"channel_id": channel_id, "message": message},
     )
     return result["content"][0]["text"]
 
