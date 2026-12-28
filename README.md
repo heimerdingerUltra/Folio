@@ -144,7 +144,7 @@ a container image of the command-line tool to GitHub Packages (built from the wh
 install: heuristic tables, no OCR):
 
 ```bash
-git tag v1.1.0 && git push origin v1.1.0
+git tag v1.1.1 && git push origin v1.1.1
 ```
 
 ```bash
