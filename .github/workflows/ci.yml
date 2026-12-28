@@ -5,12 +5,18 @@ name: CI
 # pushes a container image of the command-line tool to GitHub Packages.
 #
 # Stages:
-#   1. test   - the Folio test suite on Python 3.10-3.14, and everything under
-#               studio/github-digest: the worker tests, the env/utils package
-#               tests, the ty typecheck and the workflow-rule semgrep checks.
-#   2. build  - the wheel and source distribution, and the worker container
-#               image with an import smoke test of the deployed workflow.
-#   3. publish - a GitHub release and the container image, on version tags.
+#   1. test    - the Folio test suite on Python 3.10-3.14, a coverage run, and
+#                everything under studio/github-digest: the worker tests, the
+#                env/utils package tests, the ty typecheck and the semgrep
+#                workflow rules.
+#   2. build   - the wheel and source distribution, and the worker container
+#                image with an import smoke test of the deployed workflow.
+#   3. verify  - the full test suite again from the built wheel and from the
+#                built source distribution, each installed in a clean
+#                environment with the source packages removed, so the tests
+#                exercise the artifact and not the working tree.
+#   4. publish - a GitHub release and the container image, on version tags,
+#                gated on every test and verification job.
 
 on:
   push:
@@ -54,6 +60,34 @@ jobs:
           pip install -e ".[layout,ocr,opendataloader,experiment,dev]" scikit-learn
       - name: Run the tests
         run: python -m pytest tests -q
+
+  test-coverage:
+    name: Tests with coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install the package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[layout,ocr,opendataloader,experiment,dev]" scikit-learn pytest-cov
+      - name: Run the tests with coverage
+        run: python -m pytest tests -q --cov=pdf_chunking --cov=metadata_extraction --cov-report=xml --cov-report=html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            coverage.xml
+            htmlcov/
+          if-no-files-found: error
 
   worker:
     name: Workflow worker (studio/github-digest)
@@ -123,10 +157,76 @@ jobs:
       - name: Import the workflow in the image
         run: docker run --rm --entrypoint python github-digest-worker -c "from worker.workflows.github_digest import GithubDigestWorkflow"
 
+  verify-wheel:
+    name: Verify the wheel (full test suite)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      # A copy of the tracked files without the source packages and without
+      # studio/, so the tests import the installed wheel and not the working
+      # tree. test_packaging.py checks the source tree by design and stays in
+      # the matrix job only.
+      - name: Prepare the source-free copy and install the wheel
+        run: |
+          mkdir -p /tmp/verify-src
+          git archive HEAD | tar -x -C /tmp/verify-src
+          rm -rf /tmp/verify-src/pdf_chunking /tmp/verify-src/metadata_extraction /tmp/verify-src/studio
+          cp -r dist /tmp/verify-src/
+          python -m venv /tmp/verify-venv
+          /tmp/verify-venv/bin/pip install --upgrade pip
+          wheel=$(ls /tmp/verify-src/dist/folio-*.whl)
+          /tmp/verify-venv/bin/pip install "${wheel}[layout,ocr,opendataloader,experiment,dev]" scikit-learn
+      - name: Run the full test suite against the wheel
+        run: /tmp/verify-venv/bin/python -m pytest /tmp/verify-src/tests -q --ignore=/tmp/verify-src/tests/test_packaging.py
+        working-directory: /tmp/verify-src
+
+  verify-sdist:
+    name: Verify the source distribution (full test suite)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Prepare the source-free copy and install the source distribution
+        run: |
+          mkdir -p /tmp/verify-src
+          git archive HEAD | tar -x -C /tmp/verify-src
+          rm -rf /tmp/verify-src/pdf_chunking /tmp/verify-src/metadata_extraction /tmp/verify-src/studio
+          cp -r dist /tmp/verify-src/
+          python -m venv /tmp/verify-venv
+          /tmp/verify-venv/bin/pip install --upgrade pip
+          sdist=$(ls /tmp/verify-src/dist/folio-*.tar.gz)
+          /tmp/verify-venv/bin/pip install "${sdist}[layout,ocr,opendataloader,experiment,dev]" scikit-learn
+      - name: Run the full test suite against the source distribution
+        run: /tmp/verify-venv/bin/python -m pytest /tmp/verify-src/tests -q --ignore=/tmp/verify-src/tests/test_packaging.py
+        working-directory: /tmp/verify-src
+
   release:
     name: Publish the GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, verify-wheel, verify-sdist]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -148,7 +248,7 @@ jobs:
   package:
     name: Publish the container image
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, verify-wheel, verify-sdist]
     runs-on: ubuntu-latest
     permissions:
       contents: read
