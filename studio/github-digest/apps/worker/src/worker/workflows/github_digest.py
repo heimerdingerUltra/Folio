@@ -212,11 +212,13 @@ async def summarize_prs(section: str, prs: list[PrData]) -> list[PrData]:
 
 
 async def _post_digest_to_slack_self(message: str, client: ConnectorClient) -> str:
+    # The Slack connector returns markdown with literal "\\n" sequences, not real newlines.
     profile = await client.call_tool(
         tool_name="slack_read_user_profile",
         arguments={"response_format": "detailed"},
     )
-    user_match = re.search(r"User ID:\s*(\S+)", profile["content"][0]["text"])
+    profile_text = profile["content"][0]["text"].replace("\\n", "\n")
+    user_match = re.search(r"User ID:\s*(\S+)", profile_text)
     if not user_match:
         raise RuntimeError("Could not resolve the current Slack user ID")
     user_id = user_match.group(1)
@@ -224,8 +226,9 @@ async def _post_digest_to_slack_self(message: str, client: ConnectorClient) -> s
         tool_name="slack_list_user_channels",
         arguments={"types": "im", "limit": 200},
     )
+    channels_text = channels["content"][0]["text"].replace("\\n", "\n")
     channel_id = None
-    for block in channels["content"][0]["text"].split("### "):
+    for block in channels_text.split("### "):
         id_match = re.search(r"\*\*ID:\*\*\s*(\S+)", block)
         entry_user_match = re.search(r"\*\*User ID:\*\*\s*(\S+)", block)
         if id_match and entry_user_match and entry_user_match.group(1) == user_id:

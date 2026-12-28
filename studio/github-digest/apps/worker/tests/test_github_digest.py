@@ -152,27 +152,28 @@ async def test_summarize_prs_empty_section_skips_model() -> None:
     assert await gd.summarize_prs("merged", []) == []
 
 
-CHANNELS_MARKDOWN = """## My Channels (showing 2 of 2 total)
-
-### DM with Someone Else
-- **ID:** D0OTHER
-- **Type:** Direct Message
-- **User ID:** UOTHER
-- **Archived:** No
-
-### DM with Me
-- **ID:** DSELF
-- **Type:** Direct Message
-- **User ID:** U0TEST
-- **Archived:** No
-"""
+# The Slack connector returns markdown with literal "\\n" sequences instead of real
+# newlines; the fakes reproduce that artifact.
+CHANNELS_MARKDOWN = (
+    "## My Channels (showing 2 of 2 total)\\n\\n"
+    "### DM with Someone Else\\n"
+    "- **ID:** D0OTHER\\n"
+    "- **Type:** Direct Message\\n"
+    "- **User ID:** UOTHER\\n"
+    "- **Archived:** No\\n\\n"
+    "### DM with Me\\n"
+    "- **ID:** DSELF\\n"
+    "- **Type:** Direct Message\\n"
+    "- **User ID:** U0TEST\\n"
+    "- **Archived:** No\\n"
+)
 
 
 @pytest.mark.asyncio
 async def test_post_digest_to_slack_self_resolves_user_and_sends() -> None:
     client = FakeConnectorClient(
         {
-            "slack_read_user_profile": "User ID: U0TEST\nUsername: me",
+            "slack_read_user_profile": "User ID: U0TEST\\nUsername: me",
             "slack_list_user_channels": CHANNELS_MARKDOWN,
             "slack_send_message": "sent",
         }
