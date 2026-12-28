@@ -1,7 +1,12 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 4,
   "kind": "app",
   "name": "github-digest",
+  "deployment": {
+    "organizationId": "573cab2c-fa04-4ca8-9b5e-051dd5f444d7",
+    "workspaceId": "631e1680-4df2-45f2-8229-59f52ec2aaa0",
+    "workflow": "github-digest-worker"
+  },
   "modules": [
     {
       "type": "app",
